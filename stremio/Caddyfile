@@ -52,3 +52,29 @@
 		format console
 	}
 }
+
+# Relais vidéo TwitchUnblock, propre au serveur de l'auteur : il partage ce
+# Caddy (conteneur twitchunblock-relay, lancé à part dans ~/relais et branché
+# sur le réseau stremio_default). Le bloc vit ici parce que le déploiement
+# (git reset --hard) remplace ce fichier : ajouté à la main sur le serveur, il
+# disparaissait au redémarrage suivant de Caddy. Sur un autre serveur,
+# supprimez-le : Caddy réclamerait en vain un certificat pour ce domaine.
+relais.mxfia19.duckdns.org {
+	# Playlists et réponses JSON compressées pour les appareils qui le
+	# demandent (une playlist de VOD : ~238 Ko → ~26 Ko). Jamais les segments
+	# vidéo, déjà compressés et lus par plages d'octets.
+	encode {
+		zstd
+		gzip
+		match {
+			header Content-Type application/vnd.apple.mpegurl*
+			header Content-Type application/x-mpegurl*
+			header Content-Type audio/mpegurl*
+			header Content-Type application/json*
+			header Content-Type text/*
+		}
+	}
+	reverse_proxy twitchunblock-relay:8788 {
+		flush_interval -1
+	}
+}

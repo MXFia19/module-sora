@@ -443,6 +443,11 @@ cd module-sora && git pull
 cd stremio && ADDON_DOMAIN=sora.exemple.fr docker compose -f docker-compose.public.yml up -d --build
 ```
 
+Si la mise à jour touche le `Caddyfile`, redémarrez aussi Caddy
+(`docker compose -f docker-compose.public.yml restart caddy`). Le fichier est
+monté seul dans le conteneur : `git pull` en écrit un nouveau, que le Caddy
+en marche ne voit pas, et un `caddy reload` relirait l'ancien.
+
 **Voir ce qui se passe :**
 
 ```bash
@@ -458,6 +463,7 @@ sortante — utile quand une source ne rend rien, trop bavard au quotidien.
 | Symptôme | Cause la plus fréquente |
 |---|---|
 | Caddy n'obtient pas de certificat | DNS pas encore propagé, ou port 80 fermé. `dig +short` et `ufw status`. |
+| Caddy se plaint de `relais.mxfia19.duckdns.org` | Bloc du relais TwitchUnblock de l'auteur, à la fin du `Caddyfile` : supprimez-le sur votre serveur. |
 | L'addon s'installe mais aucun flux | Clé TMDB absente ou invalide. `curl https://.../health`, puis les logs. |
 | Les flux s'affichent mais rien ne se lance | `PUBLIC_URL` ne correspond pas à l'adresse que le client atteint. C'est l'erreur numéro un. |
 | Tout est lent | Une source à la traîne. Conseillez « réponse rapide dès 5 flux » dans `/configure`. |
