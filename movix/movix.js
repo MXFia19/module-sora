@@ -32,7 +32,8 @@ const EXTRACTORS = {
     streamcash: true,
     lulustream: true,
     embedseek:  true,
-    streamorigin: true
+    streamorigin: true,
+    vidhigh:    true
 };
 
 // Détermine à quel extracteur appartient une URL d'embed (spécifique à Movix)
@@ -57,6 +58,7 @@ function extractorKeyForUrl(urlLower) {
     if (urlLower.includes("lulustream") || urlLower.includes("luluvdo") || urlLower.includes("luluvid") || urlLower.includes("lplaygo")) return "lulustream";
     if (urlLower.includes("embedseek") || urlLower.includes("neocine") || urlLower.includes("embed4me") || urlLower.includes("lpayer") || urlLower.includes("seekplayer") || urlLower.includes("flemmix") || urlLower.includes("p2pstream")) return "embedseek";
     if (urlLower.includes("embedorigin") || urlLower.includes("streamorigin")) return "streamorigin";
+    if (urlLower.includes("minochinos") || urlLower.includes("callistanise") || urlLower.includes("vidhigh-play")) return "vidhigh";
 
     return null; // Inconnu ou universel
 }
@@ -1047,6 +1049,65 @@ const _AES = (function () {
         return out;
     }
 
+    function encryptBlock(inp, w) {
+        let s = [[], [], [], []];
+        for (let i = 0; i < 16; i++) s[i % 4][(i / 4) | 0] = inp[i];
+
+        const addRound = (rnd) => {
+            for (let c = 0; c < 4; c++)
+                for (let r = 0; r < 4; r++)
+                    s[r][c] ^= w[rnd * 4 + c][r];
+        };
+        const sub = () => {
+            for (let r = 0; r < 4; r++)
+                for (let c = 0; c < 4; c++) s[r][c] = sbox[s[r][c]];
+        };
+        const shift = () => {
+            for (let r = 1; r < 4; r++) {
+                const row = s[r].slice();
+                for (let c = 0; c < 4; c++) s[r][c] = row[(c + r) % 4];
+            }
+        };
+        const mix = () => {
+            for (let c = 0; c < 4; c++) {
+                const a0 = s[0][c], a1 = s[1][c], a2 = s[2][c], a3 = s[3][c];
+                s[0][c] = mul(a0,2)^mul(a1,3)^a2^a3;
+                s[1][c] = a0^mul(a1,2)^mul(a2,3)^a3;
+                s[2][c] = a0^a1^mul(a2,2)^mul(a3,3);
+                s[3][c] = mul(a0,3)^a1^a2^mul(a3,2);
+            }
+        };
+
+        addRound(0);
+        for (let rnd = 1; rnd <= 9; rnd++) {
+            sub(); shift(); mix(); addRound(rnd);
+        }
+        sub(); shift(); addRound(10);
+
+        const out = new Uint8Array(16);
+        for (let i = 0; i < 16; i++) out[i] = s[i % 4][(i / 4) | 0];
+        return out;
+    }
+
+    // Chiffrement CBC avec bourrage PKCS#7.
+    function cbcEncrypt(plain, key, iv) {
+        const w = expandKey(key);
+        const pad = 16 - (plain.length % 16);
+        const buf = new Uint8Array(plain.length + pad);
+        for (let i = 0; i < plain.length; i++) buf[i] = plain[i];
+        for (let i = plain.length; i < buf.length; i++) buf[i] = pad;
+        const out = new Uint8Array(buf.length);
+        let prev = iv;
+        for (let off = 0; off < buf.length; off += 16) {
+            const block = new Uint8Array(16);
+            for (let i = 0; i < 16; i++) block[i] = buf[off + i] ^ prev[i];
+            const enc = encryptBlock(block, w);
+            for (let i = 0; i < 16; i++) out[off + i] = enc[i];
+            prev = enc;
+        }
+        return out;
+    }
+
     function cbcDecrypt(cipher, key, iv) {
         const w = expandKey(key);
         const out = new Uint8Array(cipher.length);
@@ -1062,7 +1123,7 @@ const _AES = (function () {
         return (pad > 0 && pad <= 16) ? out.subarray(0, out.length - pad) : out;
     }
 
-    return { cbcDecrypt };
+    return { cbcDecrypt, cbcEncrypt };
 })();
 
 function _hexToBytes(hex) {
@@ -1090,6 +1151,89 @@ function embedseekDecrypt(hexBlob) {
     for (let i = 0; i < plain.length; i++) txt += String.fromCharCode(plain[i]);
     try { txt = decodeURIComponent(escape(txt)); } catch (e) {}
     return JSON.parse(txt);
+}
+
+// ==========================================
+// 🔓 EXTRACTEUR VIDHIGH (minochinos.com -> callistanise.com -> vidhigh-play.com)
+// ==========================================
+// minochinos.com/embed/<code> redirige (301) vers callistanise.com/embed/<code>,
+// qui redirige (302) vers vidhigh-play.com/<slug> : seul le bout de la chaîne
+// donne le slug. Le lecteur envoie ce slug chiffré à /api/stream/tracking?c=…
+// et reçoit le lien signé, chiffré de la même façon, dans l'en-tête x-tracking.
+// AES-128-CBC écrit en clair dans le bundle du lecteur :
+//   clé = codes hexa de douze caractères Unicode bout à bout, tronqués à 32 chiffres
+//   IV  = codes hexa de six emojis + hexa UTF-8 du nom d'hôte, tronqués à 32 chiffres
+// La réponse propose « hls » (HLS normal) et « tiktok » (segments déguisés en PNG
+// sur le CDN de TikTok) : on prend « hls ». Le flux exige le Referer du lecteur.
+const _VH_KEY_HEX = "1d54a1d53c1d56e1d6811d53c1d6831d";
+const _VH_IV_PREFIX = "1f5101f5dd1f5111f6aa1f6e126a1";
+
+function _bytesToHex(bytes) {
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) hex += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+    return hex;
+}
+
+// Lit un en-tête de réponse quel que soit le runtime (objet Headers ou dictionnaire).
+function _respHeader(res, name) {
+    if (!res || !res.headers) return null;
+    const h = res.headers;
+    const want = name.toLowerCase();
+    try {
+        if (typeof h.get === "function") { const v = h.get(name); if (v) return String(v); }
+        for (const k in h) if (String(k).toLowerCase() === want) return Array.isArray(h[k]) ? String(h[k][0]) : String(h[k]);
+    } catch (e) {}
+    return null;
+}
+
+function _vidhighIv(host) {
+    const hex = (_VH_IV_PREFIX + _bytesToHex(_strToBytes(host))).slice(0, 32);
+    return _hexToBytes(hex.padEnd(32, "0"));
+}
+
+// Renvoie { url, origin } ou { reason, deleted }.
+async function vidhighExtract(embedUrl, isDeletedPage) {
+    const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    let url = embedUrl, html = "";
+    for (let hop = 0; hop < 5; hop++) {
+        const res = await fetchv2(url, { "User-Agent": UA, "Accept": "text/html,*/*" }, "GET", null, false);
+        if (!res) return { reason: "hébergeur injoignable" };
+        const loc = _respHeader(res, "location");
+        if (res.status >= 300 && res.status < 400 && loc) {
+            url = /^https?:\/\//i.test(loc) ? loc : (url.match(/^https?:\/\/[^/]+/i) || [""])[0] + (loc.charAt(0) === "/" ? loc : "/" + loc);
+            continue;
+        }
+        html = await res.text();
+        if (res.url && /^https?:\/\//i.test(res.url)) url = res.url; // runtime qui a suivi lui-même
+        break;
+    }
+    const m = url.match(/^(https?:\/\/([^/?#]+))\/([A-Za-z0-9]{6,})(?:[?#]|$)/);
+    if (!m || !/\/assets\/index-[\w-]+\.js/.test(html)) {
+        if (isDeletedPage && isDeletedPage(html)) return { deleted: true, reason: "fichier supprimé" };
+        return { reason: "la redirection n'aboutit pas au lecteur" };
+    }
+    const origin = m[1], host = m[2], slug = m[3];
+    const key = _hexToBytes(_VH_KEY_HEX), iv = _vidhighIv(host);
+    const c = _bytesToHex(_AES.cbcEncrypt(_strToBytes(slug), key, iv));
+    const r = await fetchv2(`${origin}/api/stream/tracking?c=${c}&transport=body`,
+        { "User-Agent": UA, "Accept": "application/json, text/plain, */*", "Referer": url }, "GET", null, true);
+    let blob = _respHeader(r, "x-tracking");
+    if (!blob && r) { try { blob = JSON.parse(await r.text()).tracking; } catch (e) {} }
+    if (!blob) return { reason: `pas de lien signé (HTTP ${r ? r.status : "?"})` };
+    let data;
+    try {
+        const plain = _AES.cbcDecrypt(_hexToBytes(blob), key, iv);
+        let txt = "";
+        for (let i = 0; i < plain.length; i++) txt += String.fromCharCode(plain[i]);
+        try { txt = decodeURIComponent(escape(txt)); } catch (e) {}
+        data = JSON.parse(txt);
+    } catch (e) {
+        return { reason: "réponse indéchiffrable (format changé ?)" };
+    }
+    const hls = data && data.stream && data.stream.hls;
+    const hlsUrl = typeof hls === "string" ? hls : (hls && (hls.file || hls.url));
+    if (!hlsUrl || !/^https?:\/\//i.test(hlsUrl)) return { reason: "pas de source HLS ordinaire" };
+    return { url: hlsUrl, origin: origin };
 }
 
 /**
@@ -1223,6 +1367,18 @@ async function extractDirectVideo(embedUrl, langPrefix, originalUrl, parentDomai
             }
             if (play && play.error && /restricted|deleted|not found/i.test(play.error)) isDeleted = true;
             _log(`   ❌ [StreamOrigin] Rien à lire${play && play.error ? ` (${play.error})` : ""}`);
+        }
+
+        // VidHigh (minochinos -> callistanise -> vidhigh-play) : lien signé livré chiffré (voir vidhighExtract).
+        if (/(?:minochinos|callistanise|vidhigh-play)\.[a-z]+\//i.test(embedUrl)) {
+            hostRecognized = true;
+            const vh = await vidhighExtract(embedUrl, checkIfDeleted);
+            if (vh && vh.url) {
+                _log(`   ✅ [VidHigh] Flux extrait avec succès !`);
+                return { title: `${langPrefix} VidHigh (HLS)`, streamUrl: vh.url, headers: { "Referer": `${vh.origin}/` } };
+            }
+            if (vh && vh.deleted) isDeleted = true;
+            _log(`   ❌ [VidHigh] ${(vh && vh.reason) || "Rien à lire"}`);
         }
 
         if (urlLower.includes("voe.sx") || urlLower.includes("voe.network") || urlLower.includes("voe") || urlLower.includes("lancewhosedifficult") || urlLower.includes("ralphysuccessfull") || urlLower.includes("voe1/newplayer") || urlLower.includes("jefferycontrolmodel")) {

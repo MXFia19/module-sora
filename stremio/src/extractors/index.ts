@@ -7,6 +7,7 @@ import { unpackAll, findMediaUrl, declaredHlsLink } from './unpack';
 import { extractEmbed4me, resolveEmbedseek } from './embed4me';
 import { extractUqload } from './uqload';
 import { extractEmbedOrigin } from './embedorigin';
+import { extractVidHigh } from './vidhigh';
 import { extractFsvid, decodeFsvid } from './fsvid';
 import { extractByse, isBysePage, byseFailure } from './byse';
 import { extractHgCloud, isHgCloudPage } from './hgcloud';
@@ -159,6 +160,16 @@ const HOSTS: Host[] = [
     async extract(embedUrl, referer) {
       const r = await extractEmbedOrigin(embedUrl, referer);
       if (typeof r === 'string') throw new NoStream(`le site refuse : « ${r} »`);
+      return r;
+    },
+  },
+  {
+    // VidHigh : minochinos -> callistanise -> vidhigh-play, lien signé livré chiffré.
+    name: 'VidHigh',
+    match: /(?:minochinos|callistanise|vidhigh-play)\.[a-z]+\//i,
+    async extract(embedUrl, referer) {
+      const r = await extractVidHigh(embedUrl, referer, pageMorte);
+      if (typeof r === 'string') throw new NoStream(r);
       return r;
     },
   },
