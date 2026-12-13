@@ -17,7 +17,7 @@ import { extractXshotcok } from './xshotcok';
 import {
   extractVoe, extractStreamtape, extractSendvid, extractVidmoly, extractSibnet, decodeVoe,
 } from './voe';
-import { extractYourUpload, extractMailru, extractVidara, extractLulustream } from './misc';
+import { extractYourUpload, extractMailru, extractVidara, extractLulustream, luluEmbedUrl } from './misc';
 
 const log = logger('Extract');
 
@@ -39,7 +39,17 @@ interface Host {
   /** Un hébergeur peut rendre plusieurs variantes (Mail.ru publie ses
    *  qualités séparément) : le tableau évite de choisir à sa place. */
   extract(embedUrl: string, referer: string): Promise<ExtractedStream | ExtractedStream[] | null>;
+  /** Adresse actuelle du lecteur quand les sources citent un domaine mort
+   *  (luluvdo.com -> lplaygo.com) : le repli générique lit celle-là, sinon il
+   *  ne rapporte que « injoignable » au lieu de ce que dit la vraie page. */
+  canonical?(embedUrl: string): string;
 }
+
+/** Un extracteur nommé qui SAIT pourquoi il n'y a rien à lire (fichier retiré,
+ *  lecteur refusé) le dit en jetant celle-ci : la raison va telle quelle au
+ *  journal des échecs, et le repli générique — qui n'en apprendrait pas plus —
+ *  n'est pas tenté. */
+export class NoStream extends Error {}
 
 const HOSTS: Host[] = [
   {
@@ -86,13 +96,31 @@ const HOSTS: Host[] = [
     name: 'Lplayer',
     match: /lplayer|embed4me|embedseek|neocine|seekplayer|flemmix|p2pstream|upns?\.(?:pro|live|one)|\.upn\.one/i,
     async extract(embedUrl) {
-      const r = await extractEmbed4me(embedUrl);
-      if (r) return { url: r.url, server: 'Lplayer', headers: r.headers };
       // Depuis novembre 2026 la famille ne sert plus la vidéo elle-même :
       // /api/public/resolve renvoie vers un autre lecteur (turboembed.com
-      // aujourd'hui), qu'on confie au reste de la chaîne.
+      // aujourd'hui), qu'on confie au reste de la chaîne. On le demande
+      // d'abord : l'ancienne API ne répond plus que « Cannot GET /api/ ».
+      //
+      // Un membre de la famille peut être hors service d'une façon qui coûte
+      // cher : lpayer.embed4me.com se redirige vers lui-même en 308 à l'infini
+      // et son API ne répond plus (36 s perdues par lien). Sa page se lit sans
+      // suivre les redirections, en une fraction de seconde : on le constate là.
+      const pageUrl = embedUrl.replace(/#.*$/, '');
+      const page = await request(pageUrl, { redirect: 'manual', timeoutMs: 8000, retries: 0 });
+      if (page.status === 0) throw new NoStream('hébergeur injoignable (réseau coupé ou délai dépassé)');
+      const loc = page.headers.get('location');
+      if (page.status >= 300 && page.status < 400 && loc && absolute(loc, pageUrl) === pageUrl) {
+        throw new NoStream(`le lecteur se redirige vers lui-même (HTTP ${page.status} en boucle) : hors service`);
+      }
       const hop = await resolveEmbedseek(embedUrl);
-      if (hop?.next) return (await extractOnce(hop.next, embedUrl, 1))[0] ?? null;
+      if (hop?.gone) throw new NoStream(`fichier retiré (« ${hop.gone} »)`);
+      if (hop?.next) {
+        const next = (await extractOnce(hop.next, embedUrl, 1))[0];
+        if (next) return next;
+        throw new NoStream(`renvoie vers ${hostOf(hop.next)}${hop.nextHost ? ` (${hop.nextHost})` : ''}, qu'on ne sait pas lire`);
+      }
+      const r = await extractEmbed4me(embedUrl);
+      if (r) return { url: r.url, server: 'Lplayer', headers: r.headers };
       return null;
     },
   },
@@ -112,8 +140,9 @@ const HOSTS: Host[] = [
   },
   {
     name: 'Lulustream',
-    match: /luluvdo|lulustream|luluvid|lulu\.st|lplaygo/i,
+    match: /luluvdo|lulustream|luluvid|lulu\.st|lplaygo|luplaylu/i,
     extract: (embedUrl, referer) => extractLulustream(embedUrl, referer),
+    canonical: luluEmbedUrl,
   },
   {
     // uqload n'accepte d'être intégré que depuis sa liste de sites : avec un
@@ -124,10 +153,14 @@ const HOSTS: Host[] = [
     extract: (embedUrl, referer) => extractUqload(embedUrl, referer),
   },
   {
-    // Stream Origin : page vide, le lecteur lit /app/v1/play/<code> (JSON en clair).
+    // Stream Origin : données de lecture dans la page, livrées au clic sur lecture.
     name: 'StreamOrigin',
     match: /(?:embedorigin|streamorigin)\.[a-z]+\/(?:e|d|v)\//i,
-    extract: embedUrl => extractEmbedOrigin(embedUrl),
+    async extract(embedUrl, referer) {
+      const r = await extractEmbedOrigin(embedUrl, referer);
+      if (typeof r === 'string') throw new NoStream(`le site refuse : « ${r} »`);
+      return r;
+    },
   },
   {
     name: 'Vidara',
@@ -445,7 +478,7 @@ async function extractOnce(
     // sait aussi lire les pages qui annoncent un fichier supprimé — sans quoi
     // « rien extrait » couvre indifféremment une vidéo morte et un hébergeur
     // qu'on ne sait pas lire. Une requête de plus, uniquement sur échec.
-    if (!result && host) result = await extractGeneric(embedUrl, referer, depth, why);
+    if (!result && host) result = await extractGeneric(host.canonical?.(embedUrl) ?? embedUrl, referer, depth, why);
 
     if (!result) {
       log.debug(`rien extrait de ${embedUrl}${host ? ` (${host.name})` : ''}`);
@@ -462,6 +495,11 @@ async function extractOnce(
     }
     return playable;
   } catch (e) {
+    if (e instanceof NoStream) {
+      log.debug(`rien à lire sur ${embedUrl} : ${e.message}`);
+      fail(host ? `${host.name} : ${e.message}` : e.message);
+      return [];
+    }
     const msg = e instanceof Error ? e.message : String(e);
     log.debug(`échec ${embedUrl}: ${msg}`);
     fail(`erreur pendant l'extraction : ${msg}`);

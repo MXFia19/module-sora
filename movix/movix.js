@@ -31,7 +31,8 @@ const EXTRACTORS = {
     upbolt:     true,
     streamcash: true,
     lulustream: true,
-    embedseek:  true
+    embedseek:  true,
+    streamorigin: true
 };
 
 // Détermine à quel extracteur appartient une URL d'embed (spécifique à Movix)
@@ -55,7 +56,8 @@ function extractorKeyForUrl(urlLower) {
     if (urlLower.includes("streamcash")) return "streamcash";
     if (urlLower.includes("lulustream") || urlLower.includes("luluvdo") || urlLower.includes("luluvid") || urlLower.includes("lplaygo")) return "lulustream";
     if (urlLower.includes("embedseek") || urlLower.includes("neocine") || urlLower.includes("embed4me") || urlLower.includes("lpayer") || urlLower.includes("seekplayer") || urlLower.includes("flemmix") || urlLower.includes("p2pstream")) return "embedseek";
-    
+    if (urlLower.includes("embedorigin") || urlLower.includes("streamorigin")) return "streamorigin";
+
     return null; // Inconnu ou universel
 }
 
@@ -1192,6 +1194,36 @@ async function extractDirectVideo(embedUrl, langPrefix, originalUrl, parentDomai
         }
 
         _log(`   ⏳ [Scan] ${hostDomain} (Referer Parent: ${pDomain})...`);
+
+        // Stream Origin (embedorigin.cc, streamorigin.cc) : la page /e/<code> écrit ses données de lecture dans
+        // <script id="so-play">. Avant le clic sur lecture, hls/mp4 sont vides et « ad » porte un jeton ; le clic
+        // redemande la même page avec ?ad=<jeton>, qui contient alors le manifeste. On rejoue ce clic.
+        if (/(?:embedorigin|streamorigin)\.[a-z]+\/(?:e|d|v)\/[a-z0-9]{8,}/i.test(embedUrl)) {
+            hostRecognized = true;
+            const soCode = (embedUrl.match(/\/(?:e|d|v)\/([a-z0-9]{8,})/i) || [])[1];
+            const soOrigin = (embedUrl.match(/^https?:\/\/[^/]+/i) || [])[0];
+            const soPage = `${soOrigin}/e/${soCode}`;
+            const soPlay = (html) => {
+                const m = String(html || "").match(/<script[^>]*\bid=["']so-play["'][^>]*>([\s\S]*?)<\/script>/i);
+                if (!m) return null;
+                try { return JSON.parse(m[1]); } catch (e) { return null; }
+            };
+            let soRes = await soraFetch(soPage, { headers: { "Referer": pDomain } });
+            let play = soRes ? soPlay(await soRes.text()) : null;
+            let d = play && play.data;
+            if (d && !d.hls && !d.mp4 && d.ad) {
+                soRes = await soraFetch(`${soPage}?ad=${encodeURIComponent(d.ad)}`, { headers: { "Referer": soPage } });
+                play = soRes ? soPlay(await soRes.text()) : null;
+                d = play && play.data;
+            }
+            const soUrl = d && (d.hls || d.mp4);
+            if (soUrl && /^https?:\/\//i.test(soUrl)) {
+                _log(`   ✅ [StreamOrigin] Flux extrait avec succès !`);
+                return { title: `${langPrefix} StreamOrigin (${d.hls ? "HLS" : "MP4"})`, streamUrl: soUrl, headers: { "Referer": `${soOrigin}/` } };
+            }
+            if (play && play.error && /restricted|deleted|not found/i.test(play.error)) isDeleted = true;
+            _log(`   ❌ [StreamOrigin] Rien à lire${play && play.error ? ` (${play.error})` : ""}`);
+        }
 
         if (urlLower.includes("voe.sx") || urlLower.includes("voe.network") || urlLower.includes("voe") || urlLower.includes("lancewhosedifficult") || urlLower.includes("ralphysuccessfull") || urlLower.includes("voe1/newplayer") || urlLower.includes("jefferycontrolmodel")) {
             hostRecognized = true;

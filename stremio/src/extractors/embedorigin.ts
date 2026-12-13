@@ -1,17 +1,19 @@
-import { getJson, origin } from '../http';
+import { getText, origin } from '../http';
 import { logger } from '../log';
 import type { ExtractedStream } from './index';
 
 const log = logger('StreamOrigin');
 
-/** Stream Origin (embedorigin.cc, streamorigin.cc) — une application Next.js
- *  dont la page /e/<code> ne contient rien : le lecteur demande ensuite à son
- *  propre domaine
+/** Stream Origin (embedorigin.cc, streamorigin.cc) — une application Next.js.
  *
- *    GET /app/v1/play/<code>?embed=1
- *      -> { file_code, title, hls, mp4, subtitles:[{url, label…}], ads, … }
- *
- *  Pas de jeton, pas de chiffrement : la réponse porte le manifeste en clair.
+ *  Depuis décembre 2026, la page /e/<code> porte elle-même ses données de
+ *  lecture dans `<script id="so-play" type="application/json">` :
+ *    { data: { file_code, hls, mp4, ad, … } } ou { error: "…" }
+ *  (l'ancienne API /app/v1/play/<code> répond 404). Tant qu'on n'a pas cliqué
+ *  sur lecture, `hls` et `mp4` sont vides et `ad` porte un jeton : le clic
+ *  redemande la même page avec ?ad=<jeton>, et c'est cette réponse qui contient
+ *  le manifeste. On rejoue ce clic, rien d'autre : pas de captcha, pas de
+ *  chiffrement, le jeton est donné en clair à tout visiteur.
  *  Ses segments sont servis par le CDN de TikTok, déguisés en images (un en-tête
  *  PNG de 70 octets), mais le manifeste déclare chaque segment par
  *  EXT-X-BYTERANGE à partir de l'octet 70 : le lecteur saute l'en-tête de
@@ -33,8 +35,28 @@ export interface StreamOriginPlay {
   title?: string;
   hls?: string;
   mp4?: string;
+  /** Jeton du clic sur lecture, quand `hls` et `mp4` sont encore vides. */
+  ad?: string;
   subtitles?: Array<{ url?: string; label?: string; lang?: string }>;
   message?: string;
+}
+
+/** Données de lecture écrites dans la page (`<script id="so-play">`). Pure,
+ *  pour être testée sans réseau. `error` : la phrase du site quand il refuse
+ *  (« Video embed restricted… », « This video cannot be played »). */
+export function parsePlayPage(html: string): { data: StreamOriginPlay | null; error?: string } | null {
+  const m = html.match(/<script[^>]*\bid=["']so-play["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (!m) return null;
+  try {
+    const j = JSON.parse(m[1]!);
+    if (!j || typeof j !== 'object') return null;
+    return {
+      data: j.data && typeof j.data === 'object' ? j.data as StreamOriginPlay : null,
+      error: typeof j.error === 'string' ? j.error : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Ce que la réponse donne à lire : HLS d'abord, MP4 sinon. */
@@ -51,18 +73,26 @@ export function streamsFromPlay(data: StreamOriginPlay | null, pageOrigin: strin
   return out;
 }
 
-export async function extractEmbedOrigin(embedUrl: string): Promise<ExtractedStream[] | null> {
+/** Rend les flux, ou la raison du refus (`string`) quand le site en donne une. */
+export async function extractEmbedOrigin(
+  embedUrl: string,
+  referer?: string,
+): Promise<ExtractedStream[] | string | null> {
   const code = embedOriginCode(embedUrl);
   const host = origin(embedUrl);
   if (!code || !host) return null;
+  const page = `${host}/e/${code}`;
 
-  const data = await getJson<StreamOriginPlay>(`${host}/app/v1/play/${code}?embed=1`, {
-    headers: { Referer: embedUrl },
-  });
-  const out = streamsFromPlay(data, host);
+  let play = parsePlayPage(await getText(page, { headers: referer ? { Referer: referer } : {} }));
+  const token = play?.data && !play.data.hls && !play.data.mp4 ? play.data.ad : undefined;
+  if (token) {
+    play = parsePlayPage(await getText(`${page}?ad=${encodeURIComponent(token)}`, { headers: { Referer: page } }));
+  }
+  const out = streamsFromPlay(play?.data ?? null, host);
   if (out.length === 0) {
-    log.debug(`rien à lire pour ${code}${data?.message ? ` (${data.message})` : ''}`);
-    return null;
+    const why = play?.error ?? play?.data?.message;
+    log.debug(`rien à lire pour ${code}${why ? ` (${why})` : ''}`);
+    return why ? String(why) : null;
   }
   return out;
 }
