@@ -16,7 +16,7 @@ const log = logger('HgCloud');
  *  mieux — d'où le log explicite quand ils échouent tous, qui est le signal
  *  que la liste a vieilli. */
 
-const MIROIRS = ['vibuxer.com', 'audinifer.com', 'huntrexus.com'];
+const MIROIRS = ['vibuxer.com', 'audinifer.com', 'hanerix.com', 'huntrexus.com'];
 
 /** La coquille, qui elle ne change pas d'une enseigne à l'autre. */
 export function isHgCloudPage(html: string): boolean {

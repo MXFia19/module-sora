@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { getJson, origin } from '../http';
+import { getJson, request, origin } from '../http';
 import { logger } from '../log';
 import type { ExtractedStream } from './index';
 
@@ -110,7 +110,7 @@ export async function extractByse(embedUrl: string, referer: string): Promise<Ex
     return null;
   }
 
-  const out = sources
+  const decoded = sources
     .filter((s: any) => typeof s?.url === 'string' && s.url.startsWith('http'))
     .map((s: any): ExtractedStream => ({
       url: s.url,
@@ -118,6 +118,21 @@ export async function extractByse(embedUrl: string, referer: string): Promise<Ex
       headers: { Referer: `${host}/` },
     }));
 
+  // Une source déchiffrée n'est pas forcément servie : sur une partie des
+  // fichiers (ceux de filmo, par exemple), le CDN répond 404 à la playlist tant
+  // que le lecteur n'a pas passé l'attestation de la page — ce qu'on ne fait
+  // pas. On la demande donc avant de la proposer : un flux qui échoue à la
+  // lecture est pire que pas de flux.
+  const checked = await Promise.all(decoded.map(async s => {
+    if (!/\.m3u8(\?|$)/i.test(s.url)) return s;
+    const r = await request(s.url, { headers: s.headers, timeoutMs: 6000, retries: 0 });
+    return r.ok && r.text.startsWith('#EXTM3U') ? s : null;
+  }));
+  const out = checked.filter((s): s is ExtractedStream => s !== null);
+
+  if (decoded.length > 0 && out.length === 0) {
+    lastFailure.set(embedUrl, 'le CDN refuse la playlist (fichier réservé au lecteur attesté)');
+  }
   if (out.length === 0) log.debug(`aucune source lisible pour ${code}`);
   return out.length > 0 ? out : null;
 }
