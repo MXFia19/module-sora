@@ -32,8 +32,30 @@ const EXTRACTORS = {
     lulustream: true,
     embedseek:  true,
     streamorigin: true,
-    vidhigh:    true
+    vidhigh:    true,
+    moviez:     true,
+    blinkflux:  true,
+    firestream: true
 };
+
+// Domaines de la famille StreamHG dont la page ne contient pas le lecteur (simple page de saut).
+function _isHgCloudHost(urlLower) {
+    return /:\/\/[^\/]*(?:hgcloud|audinifer|masukestin|hglink|huntrexus|vibuxer)/.test(urlLower);
+}
+
+// Domaines abandonnés : rachetés par des régies publicitaires (uptostream.link, multiup.us, upvid.co,
+// tromcloud.com, sequoia.lol) ou qui n'existent plus (uptobox.link, uptostream.eu). Plus aucune vidéo derrière.
+function _isParkedHost(urlLower) {
+    return /:\/\/(?:[^\/]+\.)?(?:uptostream\.(?:link|eu)|uptobox\.link|multiup\.us|upvid\.co|tromcloud\.com|sequoia\.lol)(?:[\/:?#]|$)/.test(urlLower);
+}
+
+// Hébergeurs qui gardent la connexion ouverte sans rien rendre (fsvid.lol : erreur 522 au bout de 20 s ;
+// frembed et goodstream : plus de 30 s) : on les interroge, mais on ne les attend que si rien d'autre n'a
+// donné de flux.
+const _STALLED_HOSTS = /:\/\/(?:[^\/]+\.)?(?:fsvid|frembed|goodstream)\./;
+// Hébergeurs qui marchent mais répondent lentement (la page de Moviez met de 5 à 45 s à arriver) : on ne
+// les attend que si le titre a peu de serveurs.
+const _SLOW_HOSTS = /:\/\/api\.moviez\./;
 
 // Détermine à quel extracteur appartient une URL d'embed (spécifique à Movix)
 function extractorKeyForUrl(urlLower) {
@@ -44,7 +66,7 @@ function extractorKeyForUrl(urlLower) {
     if (urlLower.includes("vk.com") || urlLower.includes("vkvideo.ru")) return "vk";
     if (urlLower.includes("uqload")) return "uqload";
     if (urlLower.includes("dood") || urlLower.includes("doply") || urlLower.includes("vidply") || urlLower.includes("playmogo") || urlLower.includes("dsvplay")) return "doodstream";
-    if (urlLower.includes("hgcloud") || urlLower.includes("audinifer") || urlLower.includes("masukestin") || urlLower.includes("hglink") || urlLower.includes("huntrexus") || urlLower.includes("vibuxer")) return "hgcloud";
+    if (_isHgCloudHost(urlLower)) return "hgcloud";
     if (urlLower.includes("darkibox")) return "darkibox";
     if (urlLower.includes("savefiles")) return "savefiles";
     if (urlLower.includes("fsvid") || urlLower.includes("vidzy")) return "fsvid";
@@ -57,6 +79,9 @@ function extractorKeyForUrl(urlLower) {
     if (urlLower.includes("embedseek") || urlLower.includes("neocine") || urlLower.includes("embed4me") || urlLower.includes("lpayer") || urlLower.includes("seekplayer") || urlLower.includes("flemmix") || urlLower.includes("p2pstream")) return "embedseek";
     if (urlLower.includes("embedorigin") || urlLower.includes("streamorigin")) return "streamorigin";
     if (urlLower.includes("minochinos") || urlLower.includes("callistanise") || urlLower.includes("vidhigh-play")) return "vidhigh";
+    if (urlLower.includes("api.moviez.")) return "moviez";
+    if (urlLower.includes("blinkflux.")) return "blinkflux";
+    if (urlLower.includes("frstream.") || urlLower.includes("firestream.") || urlLower.includes("firefreestream.")) return "firestream";
 
     return null; // Inconnu ou universel
 }
@@ -827,7 +852,23 @@ async function extractStreamUrl(href) {
         };
 
         let streams = [];
-        let extractionTasks = [];
+        const promptTasks = [], slowTasks = [], stalledTasks = [];
+        let scanClosed = false;   // après la clôture, un retardataire n'ajoute plus rien
+        let pendingCount = 0;
+
+        const ingest = (res) => {
+            pendingCount--;
+            if (scanClosed) return;
+            if (res && res.streamUrl) {
+                if (/senpai-stream\.club/i.test(res.streamUrl)) {
+                    res.headers = Object.assign({}, res.headers, { "Referer": res.streamUrl });
+                    _log(`   🔒 [Self-Referer] senpai-stream détecté -> Referer = lien lui-même`);
+                }
+                if (!streams.find(s => s.streamUrl === res.streamUrl)) streams.push(res);
+            } else if (res && res.originalUrl) {
+                failedLinks.push({ server_name: res.title || "Inconnu", url: res.originalUrl });
+            }
+        };
 
         const withTimeout = (promise, ms, url) => {
             if (!_MOVIX_TIMER) {
@@ -852,6 +893,13 @@ async function extractStreamUrl(href) {
                 continue;
             }
             
+            if (_isParkedHost(urlLower)) {
+                _log(`   ⏭️ [Fast-Skip] Domaine abandonné (page de publicité) : ${linkObj.url}`);
+                failedLinks.push({ server_name: "Domaine abandonné", url: linkObj.url });
+                skippedLinksCount++;
+                continue;
+            }
+
             // 🎛️ Skip si l'extracteur est désactivé dans la configuration EXTRACTORS
             const _exKey = extractorKeyForUrl(urlLower);
             if (_exKey && EXTRACTORS[_exKey] === false) {
@@ -861,21 +909,25 @@ async function extractStreamUrl(href) {
             }
 
             // 🌟 Timeout à 15s au lieu de 10s
-            extractionTasks.push(withTimeout(extractDirectVideo(linkObj.url, linkObj.prefix, linkObj.url, linkObj.parentDomain), 15000, linkObj.url));
+            pendingCount++;
+            const task = withTimeout(extractDirectVideo(linkObj.url, linkObj.prefix, linkObj.url, linkObj.parentDomain), 15000, linkObj.url).then(ingest);
+            (_STALLED_HOSTS.test(urlLower) ? stalledTasks : _SLOW_HOSTS.test(urlLower) ? slowTasks : promptTasks).push(task);
         }
 
-        const results = await Promise.all(extractionTasks);
-        for (let res of results) {
-            if (res && res.streamUrl) {
-                if (/senpai-stream\.club/i.test(res.streamUrl)) {
-                    res.headers = Object.assign({}, res.headers, { "Referer": res.streamUrl });
-                    _log(`   🔒 [Self-Referer] senpai-stream détecté -> Referer = lien lui-même`);
-                }
-                if (!streams.find(s => s.streamUrl === res.streamUrl)) streams.push(res);
-            } else if (res && res.originalUrl) {
-                failedLinks.push({ server_name: res.title || "Inconnu", url: res.originalUrl });
-            }
+        // Attente bornée : 8 s pour les hébergeurs normaux, 6 s de plus (lents compris) s'il y a moins de
+        // 4 serveurs, et tout le monde jusqu'au bout si la liste est encore vide. Sans minuterie (iOS) on
+        // ne peut rien borner : d'où les deux listes d'hôtes ci-dessus, qu'on n'attend alors pas.
+        const within = (tasks, ms) => Promise.race([Promise.all(tasks), movixYield(ms)]);
+        if (_MOVIX_TIMER) {
+            await within(promptTasks, 8000);
+            if (streams.length < 4) await within([...promptTasks, ...slowTasks], 6000);
+        } else {
+            await Promise.all(promptTasks);
         }
+        if (streams.length === 0) await Promise.all([...promptTasks, ...slowTasks]);
+        if (streams.length === 0) await Promise.all(stalledTasks);
+        scanClosed = true;
+        if (pendingCount > 0) _log(`   ⏱️ [Retardataires] ${pendingCount} lien(s) lent(s) ou en panne laissé(s) de côté`);
 
         _log(`---------------------------------------------------------`);
         _log(`[Movix | 🏁 Bilan final] 🎬 Titre : ${mediaTitle} (S${seasonNum} E${episodeNum})`);
@@ -1234,6 +1286,169 @@ async function vidhighExtract(embedUrl, isDeletedPage) {
     return { url: hlsUrl, origin: origin };
 }
 
+// ==========================================
+// 🧰 OUTILS COMMUNS AUX LECTEURS HLS
+// ==========================================
+const _WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+// Lien absolu à partir d'un lien relatif (pas de URL() sur iOS).
+function _absUrl(link, base) {
+    if (/^https?:\/\//i.test(link)) return link;
+    const m = String(base).match(/^(https?:)\/\/[^\/?#]+/i);
+    if (!m || !link) return null;
+    if (link.indexOf("//") === 0) return m[1] + link;
+    return m[0] + (link.charAt(0) === "/" ? link : "/" + link);
+}
+
+// Suit les redirections à la main pour connaître l'adresse finale, que tous les runtimes ne donnent pas.
+async function _openPage(url, referer) {
+    for (let hop = 0; hop < 6; hop++) {
+        const res = await fetchv2(url, { "User-Agent": _WEB_UA, "Accept": "text/html,*/*", "Referer": referer }, "GET", null, false);
+        if (!res) return null;
+        const loc = _respHeader(res, "location");
+        if (res.status >= 300 && res.status < 400 && loc) {
+            url = _absUrl(loc, url);
+            if (!url) return null;
+            continue;
+        }
+        const html = await res.text();
+        if (res.url && /^https?:\/\//i.test(res.url)) url = res.url;
+        return { url: url, html: html };
+    }
+    return null;
+}
+
+// true : la playlist est servie ; false : refus net (404, 5xx) ; null : on ne sait pas.
+async function _hlsAlive(url, headers) {
+    try {
+        const r = await fetchv2(url, Object.assign({ "User-Agent": _WEB_UA }, headers || {}), "GET", null, true);
+        if (!r) return null;
+        const t = await r.text();
+        if (/^\s*#EXTM3U/.test(t)) return true;
+        return r.status === 404 || r.status === 410 || r.status >= 500 ? false : null;
+    } catch (e) { return null; }
+}
+
+// Première playlist qui répond, ou null. Sans minuterie (iOS) un serveur muet bloquerait toute la
+// liste : on rend alors la première sans la tester.
+async function _firstAliveHls(urls, headers) {
+    if (urls.length === 0) return null;
+    if (!_MOVIX_TIMER) return urls[0];
+    const first = new Promise(resolve => {
+        let left = urls.length;
+        urls.forEach(u => _hlsAlive(u, headers).then(ok => {
+            if (ok) resolve(u);
+            if (--left === 0) resolve(null);
+        }));
+    });
+    return Promise.race([first, movixYield(3000).then(() => null)]);
+}
+
+async function _isDeadHls(url, headers) {
+    if (!_MOVIX_TIMER || !/\.m3u8/i.test(url)) return false;
+    return (await Promise.race([_hlsAlive(url, headers), movixYield(2500)])) === false;
+}
+
+// Famille StreamHG (hanerix, morencius, vidhideplus…) : la page déclare ses sources dans
+//   var links = { "hls4": "/stream/…", "hls3": "https://…/master.txt", "hls2": "https://…/master.m3u8" };
+// hls4 est écartée : ses segments sont déguisés en PNG sur le CDN de TikTok, et il en manque.
+// Rend null si la page n'est pas de cette famille.
+function _declaredHls(code, base) {
+    const bloc = (String(code).match(/\blinks\s*=\s*(\{[\s\S]{0,3000}?\})/) || [])[1];
+    if (!bloc || !/["']hls\d["']/.test(bloc)) return null;
+    const out = [];
+    for (const key of ["hls2", "hls3"]) {
+        const v = (bloc.match(new RegExp("[\"']" + key + "[\"']\\s*:\\s*[\"']([^\"']+)[\"']")) || [])[1];
+        const u = v ? _absUrl(v.replace(/\\\//g, "/"), base) : null;
+        if (u) out.push(u);
+    }
+    return out;
+}
+
+// hglink.to et ses voisins ne servent qu'une page de saut : on ouvre le fichier sur les miroirs connus.
+// Rend { url, origin } ou { deleted }.
+async function hgcloudExtract(embedUrl, isDeletedPage) {
+    const id = (embedUrl.match(/\/(?:e|d|f|v)\/([a-zA-Z0-9]+)/) || [])[1];
+    if (!id) return {};
+    let deleted = false;
+    for (const mirror of ["vibuxer.com", "hanerix.com", "audinifer.com"]) {
+        const origin = `https://${mirror}`;
+        const req = await soraFetch(`${origin}/e/${id}`, { headers: { "Referer": "https://hgcloud.to/" } });
+        if (!req) continue;
+        const html = await req.text();
+        if (isDeletedPage(html)) { deleted = true; break; }
+        const code = html + "\n" + unpackFirst(html);
+        const declared = _declaredHls(code, origin);
+        if (declared === null) continue;
+        const url = await _firstAliveHls(declared, { "Referer": `${origin}/` });
+        return url ? { url: url, origin: origin } : {};
+    }
+    return { deleted: deleted };
+}
+
+// ==========================================
+// 🎞️ MOVIEZ (api.moviez.ac)
+// ==========================================
+// La page porte window.P2 = {"lang":…,"t":"<jeton de 15 min>"} ; POST /api/v2/stream {t} rend { hls }.
+async function moviezExtract(pageUrl, html) {
+    const token = (html.match(/\bP2\s*=\s*\{[^<]*?"t"\s*:\s*"([^"]+)"/) || [])[1];
+    const origin = (pageUrl.match(/^https?:\/\/[^\/?#]+/i) || [])[0];
+    if (!token || !origin) return null;
+    const r = await soraFetch(`${origin}/api/v2/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json", "Referer": pageUrl },
+        body: JSON.stringify({ t: token })
+    });
+    if (!r) return null;
+    const j = JSON.parse(await r.text());
+    return j && j.hls ? _absUrl(j.hls, origin) : null;
+}
+
+// ==========================================
+// 💡 BLINKFLUX (blinkflux.lol)
+// ==========================================
+// La page porte un bloc chiffré que seul le serveur ouvre : on le rend à route=unlock, qui répond en clair.
+// La clé d'API voyage dans l'adresse donnée par movix.
+async function blinkfluxExtract(pageUrl, html) {
+    const payload = (html.match(/\bENCRYPTED_PAYLOAD\s*=\s*["']([^"']+)["']/) || [])[1];
+    const iv = (html.match(/\bENCRYPTED_IV\s*=\s*["']([^"']+)["']/) || [])[1];
+    const key = (pageUrl.match(/[?&]api_key=([^&#]+)/) || html.match(/api_key=([A-Za-z0-9_-]{16,})/) || [])[1];
+    const origin = (pageUrl.match(/^https?:\/\/[^\/?#]+/i) || [])[0];
+    if (!payload || !iv || !key || !origin) return null;
+    const r = await soraFetch(`${origin}/api/v1/index.php?route=unlock&api_key=${key}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json", "Referer": pageUrl, "Origin": origin },
+        body: JSON.stringify({ token: "", payload: payload.replace(/\\\//g, "/"), iv: iv.replace(/\\\//g, "/") })
+    });
+    if (!r) return null;
+    const j = JSON.parse(await r.text());
+    return j && j.success && /^https?:\/\//i.test(j.url || "") ? j.url : null;
+}
+
+// ==========================================
+// 🔥 FIRESTREAM (frstream.life -> firefreestream.space)
+// ==========================================
+// La page porte un jeton à usage unique (<script id="token-blob">) à rendre à /api/videos/<slug>/resolve.
+// La réponse donne un lien relatif : il faut donc l'adresse finale, après redirection.
+async function firestreamExtract(embedUrl, referer) {
+    const page = await _openPage(embedUrl, referer);
+    if (!page) return null;
+    const blob = (page.html.match(/id=["']token-blob["'][^>]*>([\s\S]*?)<\/script>/i) || [])[1];
+    const slug = (page.url.match(/\/e\/([A-Za-z0-9_-]+)/) || [])[1];
+    const origin = (page.url.match(/^https?:\/\/[^\/?#]+/i) || [])[0];
+    if (!blob || !slug || !origin) return null;
+    const r = await soraFetch(`${origin}/api/videos/${slug}/resolve`, {
+        method: "POST",
+        headers: { "User-Agent": _WEB_UA, "Content-Type": "application/json", "Accept": "application/json", "Referer": page.url, "Origin": origin },
+        body: JSON.stringify({ blob: blob.trim() })
+    });
+    if (!r) return null;
+    const j = JSON.parse(await r.text());
+    const link = j && (j.signedVideoUrl || j.signedVideoSdUrl || j.signedVideoMp4Url || j.signedVideoSdMp4Url);
+    const url = link ? _absUrl(link, origin) : null;
+    return url ? { url: url, origin: origin } : null;
+}
+
 /**
  * Extracteur complet embedseek/neocine.
  * Prend l'URL embed (ex: https://neocine.embedseek.com/#sqvki),
@@ -1313,6 +1528,7 @@ async function extractDirectVideo(embedUrl, langPrefix, originalUrl, parentDomai
                h.includes("video deleted") || h.includes("file deleted") ||
                h.includes("404 not found") || h.includes("no longer exists") ||
                h.includes("no longer available") || h.includes("видео недоступно") ||
+               h.includes("no video found with that id") || h.includes("aucune vidéo avec cet id") ||
                h.includes("videostatus"); 
     };
 
@@ -1502,6 +1718,10 @@ async function extractDirectVideo(embedUrl, langPrefix, originalUrl, parentDomai
                      if (streamUrl) {
                          _log(`   ✅ [Uqload] Flux extrait avec succès !`);
                          uqHeaders["Referer"] = `https://${hostDomain}/`;
+                         if (await _isDeadHls(streamUrl, uqHeaders)) {
+                             _log(`   💀 [Uqload] La page existe encore, mais le fichier a été retiré du serveur`);
+                             return { title: `${langPrefix} Vidéo Supprimée`, originalUrl: originalUrl };
+                         }
                          
                          return { 
                              title: `${langPrefix} Uqload`, 
@@ -1528,69 +1748,14 @@ async function extractDirectVideo(embedUrl, langPrefix, originalUrl, parentDomai
                  }
             }
         }
-        else if (urlLower.includes("hgcloud") || urlLower.includes("audinifer") || urlLower.includes("masukestin") || urlLower.includes("hglink") || urlLower.includes("huntrexus") || urlLower.includes("vibuxer")) {
+        else if (_isHgCloudHost(urlLower)) {
             hostRecognized = true;
             _log(`   🕵️ Extraction HGCloud en cours pour ${hostDomain}...`);
-
-            const idMatch = embedUrl.match(/\/e\/([a-zA-Z0-9]+)/);
-            if (!idMatch) {
-                _log(`   ❌ [HGCloud] ID vidéo introuvable dans : ${embedUrl}`);
-            } else {
-                const videoId = idMatch[1];
-                _log(`   🔍 [HGCloud] ID vidéo : ${videoId}`);
-
-                const vibuxerUrl = `https://vibuxer.com/e/${videoId}`;
-                _log(`   📡 [HGCloud] Chargement : ${vibuxerUrl}`);
-
-                const req = await soraFetch(vibuxerUrl, { 
-                    headers: { "Referer": "https://hgcloud.to/" } 
-                });
-                if (req) {
-                    const html = await req.text();
-                    _log(`   🔍 [HGCloud] vibuxer HTML size: ${html.length}`);
-                    if (checkIfDeleted(html)) { isDeleted = true; }
-                    else {
-                        let unpackedHtml = html;
-                        try {
-                            const packRegex = /eval\(function\(p,a,c,k,e,d\).*?\.split\('\|'\)\)\)/gs;
-                            const packMatches = html.match(packRegex);
-                            if (packMatches) {
-                                for (let packed of packMatches) {
-                                    const argsMatch = packed.match(/}\s*\(\s*([\'\"])(.*?)\1\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\'\"])(.*?)\5\.split\('\|'\)/s);
-                                    if (argsMatch) {
-                                        let p = argsMatch[2].replace(/\\'/g, "'").replace(/\\"/g, '"');
-                                        const a = parseInt(argsMatch[3], 10);
-                                        let c = parseInt(argsMatch[4], 10);
-                                        const k = argsMatch[6].split('|');
-                                        const e = function(c) { return (c < a ? '' : e(parseInt(c / a))) + ((c = c % a) > 35 ? String.fromCharCode(c + 29) : c.toString(36)); };
-                                        while (c--) { if (k[c]) p = p.replace(new RegExp('\\b' + e(c) + '\\b', 'g'), k[c]); }
-                                        unpackedHtml += "\n" + p;
-                                    }
-                                }
-                            }
-                        } catch(e) {}
-
-                        const hls3Match = unpackedHtml.match(/\"hls3\"\s*:\s*\"(https?:\/\/[^\"]+\.m3u8[^\"]*)\"/i);
-                        const hls2Match = unpackedHtml.match(/\"hls2\"\s*:\s*\"(https?:\/\/[^\"]+\.m3u8[^\"]*)\"/i);
-                        let streamUrl = (hls3Match || hls2Match)?.[1];
-
-                        if (!streamUrl) {
-                            const generalMatch = unpackedHtml.match(/(https?:\/\/[^\"\'\s]+\.m3u8[^\"\'\s]*)/i);
-                            if (generalMatch) streamUrl = generalMatch[1];
-                        }
-
-                        _log(`   🔍 [HGCloud] hls3: ${hls3Match?.[1]?.substring(0,60) || '❌'} | hls2: ${hls2Match?.[1]?.substring(0,60) || '❌'}`);
-
-                        if (streamUrl) {
-                            _log(`   ✅ [HGCloud] Flux extrait !`);
-                            return { 
-                                title: `${langPrefix} HGCloud`, 
-                                streamUrl: streamUrl, 
-                                headers: { "Referer": vibuxerUrl } 
-                            };
-                        }
-                    }
-                }
+            const hg = await hgcloudExtract(embedUrl, checkIfDeleted);
+            if (hg.deleted) isDeleted = true;
+            if (hg.url) {
+                _log(`   ✅ [HGCloud] Flux extrait !`);
+                return { title: `${langPrefix} HGCloud`, streamUrl: hg.url, headers: { "Referer": `${hg.origin}/` } };
             }
         }
         else if (urlLower.includes("filemoon") || urlLower.includes("lukefirst") || urlLower.includes("byse") || urlLower.includes("q8y5z")) {
@@ -1929,6 +2094,33 @@ async function extractDirectVideo(embedUrl, langPrefix, originalUrl, parentDomai
                 if (checkIfDeleted(html)) isDeleted = true;
                 else {
                     let streamUrl = null;
+
+                    // 0 bis) Lecteurs reconnus à leur page : Moviez, BlinkFlux, FireStream, page de saut StreamHG
+                    if (/\/api\/v2\/stream|\/player2\//.test(html) && /\bP2\s*=\s*\{/.test(html)) {
+                        const u = await moviezExtract(embedUrl, html);
+                        if (u) { _log(`   ✅ [Moviez] Flux extrait avec succès !`); return { title: `${langPrefix} Moviez (HLS)`, streamUrl: u, headers: { "User-Agent": _WEB_UA, "Referer": `https://${hostDomain}/` } }; }
+                    }
+                    if (/\bENCRYPTED_PAYLOAD\s*=/.test(html) && html.includes("route=unlock")) {
+                        const u = await blinkfluxExtract(embedUrl, html);
+                        if (u) { _log(`   ✅ [BlinkFlux] Flux extrait avec succès !`); return { title: `${langPrefix} BlinkFlux`, streamUrl: u, headers: { "User-Agent": _WEB_UA } }; }
+                    }
+                    if (/id=["']token-blob["']/.test(html) && html.includes("/api/videos/")) {
+                        const fire = await firestreamExtract(embedUrl, pDomain);
+                        if (fire && !(await _isDeadHls(fire.url, { "Referer": `${fire.origin}/` }))) { _log(`   ✅ [FireStream] Flux extrait avec succès !`); return { title: `${langPrefix} FireStream`, streamUrl: fire.url, headers: { "User-Agent": _WEB_UA, "Referer": `${fire.origin}/` } }; }
+                    }
+                    if (html.length < 1200 && /Page is loading, please wait/i.test(html) && /src=["']\/main\.js/i.test(html)) {
+                        const hg = await hgcloudExtract(embedUrl, checkIfDeleted);
+                        if (hg.deleted) isDeleted = true;
+                        if (hg.url) { _log(`   🤖 [Auto] StreamHG détecté sur ${hostDomain} !`); return { title: `${langPrefix} HGCloud`, streamUrl: hg.url, headers: { "Referer": `${hg.origin}/` } }; }
+                    }
+                    const declared = _declaredHls(html + "\n" + unpackFirst(html), embedUrl);
+                    if (declared) {
+                        const hgHeaders = { "Referer": embedUrl };
+                        const u = await _firstAliveHls(declared, hgHeaders);
+                        if (u) { _log(`   ✅ [StreamHG] Flux extrait de ${hostName} !`); return { title: `${langPrefix} ${hostName}`, streamUrl: u, headers: hgHeaders }; }
+                        _log(`   ❌ [StreamHG] Aucun serveur vidéo de ${hostDomain} ne répond`);
+                        return { title: `${langPrefix} Serveur vidéo en panne`, originalUrl: originalUrl };
+                    }
 
                     // 1) DOODSTREAM (signature : /pass_md5/ dans le HTML)
                     if (html.includes("/pass_md5/")) {
