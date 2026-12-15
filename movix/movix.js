@@ -15,7 +15,6 @@ const _log = (...a) => { if (MOVIX_DEBUG) console.log(...a); };
 const EXTRACTORS = {
     filemoon:   false,
     voe:        true,
-    streamtape: true,
     sibnet:     true,
     vidmoly:    true,
     vk:         true,
@@ -40,7 +39,6 @@ const EXTRACTORS = {
 function extractorKeyForUrl(urlLower) {
     if (urlLower.includes("filemoon") || urlLower.includes("lukefirst") || urlLower.includes("byse") || urlLower.includes("q8y5z")) return "filemoon";
     if (urlLower.includes("voe.sx") || urlLower.includes("voe.network") || urlLower.includes("voe") || urlLower.includes("lancewhosedifficult") || urlLower.includes("ralphysuccessfull") || urlLower.includes("voe1/newplayer") || urlLower.includes("jefferycontrolmodel")) return "voe";
-    if (urlLower.includes("streamtape")) return "streamtape";
     if (urlLower.includes("sibnet.ru")) return "sibnet";
     if (urlLower.includes("vidmoly")) return "vidmoly";
     if (urlLower.includes("vk.com") || urlLower.includes("vkvideo.ru")) return "vk";
@@ -1401,23 +1399,6 @@ async function extractDirectVideo(embedUrl, langPrefix, originalUrl, parentDomai
                     _log(`   ✅ [VOE] Flux extrait avec succès !`);
                     const typeStr = streamUrl.includes(".m3u8") ? "HLS" : "MP4";
                     return { title: `${langPrefix} VOE (${typeStr})`, streamUrl: streamUrl, headers: { "Referer": embedUrl } };
-                }
-            }
-        }
-        else if (urlLower.includes("streamtape")) {
-            hostRecognized = true;
-            const stRes = await soraFetch(embedUrl, { headers: { "Referer": pDomain } });
-            if (stRes) {
-                const stHtml = await stRes.text();
-                if (checkIfDeleted(stHtml)) isDeleted = true;
-
-                // RegExp construite dynamiquement (le token est dans le HTML distant, pas une API iOS)
-                const robotMatch = stHtml.match(new RegExp("docu" + "ment\\.getElementById\\(['\"]robotlink['\"]\\)\\.innerHTML\\s*=\\s*[^;]+\\(['\"]([^'\"]+)['\"]\\)", "i"));
-                if (robotMatch) {
-                    let tokenStr = robotMatch[1];
-                    let directUrl = "https://streamtape.com" + tokenStr.substring(tokenStr.indexOf('/get_video')) + "&dl=1";
-                    _log(`   ✅ [Streamtape] Flux extrait avec succès !`);
-                    return { title: `${langPrefix} Streamtape`, streamUrl: directUrl, headers: { "Referer": "https://streamtape.com/" } };
                 }
             }
         }
