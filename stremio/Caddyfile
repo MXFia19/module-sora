@@ -58,8 +58,9 @@
 # sur le réseau stremio_default). Le bloc vit ici parce que le déploiement
 # (git reset --hard) remplace ce fichier : ajouté à la main sur le serveur, il
 # disparaissait au redémarrage suivant de Caddy. Sur un autre serveur,
-# supprimez-le : Caddy réclamerait en vain un certificat pour ce domaine.
-relais.mxfia19.duckdns.org {
+# supprimez-le : Caddy réclamerait en vain un certificat pour ces domaines.
+# Deux noms pour le même relais : le premier reste en service, en secours.
+relais.mxfia19.duckdns.org, relais.twitchunblock.tech {
 	# Playlists et réponses JSON compressées pour les appareils qui le
 	# demandent (une playlist de VOD : ~238 Ko → ~26 Ko). Jamais les segments
 	# vidéo, déjà compressés et lus par plages d'octets.
