@@ -3,7 +3,7 @@ import { request, getText } from '../http';
 import { logger } from '../log';
 import { pickBest, pickByKeywords, franchiseRoot } from '../match';
 import { audioLabel } from '../lang';
-import { extractEmbed } from '../extractors';
+import { extractEmbed, withBudget, EMBED_BUDGET_MS } from '../extractors';
 import type { MediaRequest, RawStream, Scraper } from '../types';
 
 /** nakanime — API dont les réponses sont chiffrées par un XOR dont la clé
@@ -214,8 +214,9 @@ async function streamsOf(hit: Hit, episode: { id: number; number: number }): Pro
   const resolved = await Promise.all(sources.map(async src => {
     const embed = src.url ?? '';
     if (!embed) return [];
-    const streams = await extractEmbed(embed.startsWith('//') ? `https:${embed}` : embed, `${BASE}/`,
-      { source: 'Nakanime', title: `${hit.title} — épisode ${episode.number}` });
+    const url = embed.startsWith('//') ? `https:${embed}` : embed;
+    const ctx = { source: 'Nakanime', title: `${hit.title} — épisode ${episode.number}` };
+    const streams = await withBudget(extractEmbed(url, `${BASE}/`, ctx), EMBED_BUDGET_MS, url, ctx);
     return streams.map(s => ({
       url: s.url,
       quality: 'HD',

@@ -550,7 +550,7 @@ async function extractOnce(
  *  (VOE redirige, YourUpload résout sa redirection) : sans plafond, un seul
  *  hôte qui traîne consomme le budget entier du scraper, et la source rend
  *  zéro flux alors qu'elle en avait déjà résolu huit. */
-const EMBED_BUDGET_MS = 15_000;
+export const EMBED_BUDGET_MS = 15_000;
 
 export async function extractAll(
   embeds: Array<{ url: string; lang: string }>,

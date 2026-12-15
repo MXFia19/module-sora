@@ -3,7 +3,7 @@ import { getJson, getText, origin } from '../http';
 import { logger } from '../log';
 import { audioLabel, toIso639_2 } from '../lang';
 import { pickBest, pickByKeywords } from '../match';
-import { extractEmbed } from '../extractors';
+import { extractEmbed, withBudget } from '../extractors';
 import { recordFailure } from '../failures';
 import type { MediaRequest, RawStream, Scraper } from '../types';
 
@@ -99,6 +99,16 @@ async function currentDomain(): Promise<string> {
     log.warn(`domaine introuvable, repli sur ${FALLBACK_DOMAIN}`);
     return FALLBACK_DOMAIN;
   }, { ttlMs: DOMAIN_TTL_MS });
+}
+
+/** Temps laissé à un lecteur, selon ce que la collecte des liens a déjà pris.
+ *
+ *  Movix rend ses flux en un seul lot : un unique lecteur qui traîne retient
+ *  tous les autres, et passé le budget du scraper (25 s) le lot ENTIER est
+ *  jeté. C'est arrivé en décembre 2026 — un hôte muet et un hôte lent
+ *  suffisaient à ne plus rien rendre, sur tous les titres. */
+export function budgetLecteur(ecouleMs: number): number {
+  return Math.max(2000, Math.min(9000, 21_000 - ecouleMs));
 }
 
 interface Link {
@@ -503,6 +513,7 @@ function episodeLinks(anime: any, req: MediaRequest): any {
 }
 
 async function resolve(req: MediaRequest): Promise<RawStream[]> {
+  const debut = Date.now();
   const domain = await currentDomain();
   const movixId = await internalId(domain, req.tmdbId, req.title);
   const out = new LinkSet();
@@ -577,8 +588,9 @@ async function resolve(req: MediaRequest): Promise<RawStream[]> {
         }];
       }
 
-      const streams = await extractEmbed(link.url, link.referer ?? `https://${domain}/`,
-        { source: `Movix · ${link.via}`, title });
+      const ctx = { source: `Movix · ${link.via}`, title };
+      const streams = await withBudget(extractEmbed(link.url, link.referer ?? `https://${domain}/`, ctx),
+        budgetLecteur(Date.now() - debut), link.url, ctx);
       return streams.map(s => ({
         url: s.url,
         quality: link.quality,

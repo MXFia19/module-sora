@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ecarte } from './movix';
+import { ecarte, budgetLecteur } from './movix';
 
 test('on n’écarte que ce qui ne peut pas marcher', () => {
   assert.match(ecarte('https://veev.to/e/y789aduzdq78') ?? '', /canvas/);
@@ -156,4 +156,12 @@ test('IMDB série : la forme historique reste lue', () => {
     series: [{ seasons: [{ number: 1, episodes: [{ number: 1, versions: { VF: { players: [{ link: 'https://voe.sx/e/abc' }] } } }] }] }],
   }, out);
   assert.deepEqual(out.links.map(l => l.url), ['https://voe.sx/e/abc']);
+});
+
+test('un lecteur lent ne peut pas faire jeter tout le lot', () => {
+  assert.equal(budgetLecteur(0), 9000);
+  assert.equal(budgetLecteur(5000), 9000);
+  // Collecte lente : collecte + lecteur restent sous les 25 s du scraper.
+  for (const ecoule of [12_000, 15_000, 18_000, 20_000]) assert.ok(ecoule + budgetLecteur(ecoule) < 25_000);
+  assert.equal(budgetLecteur(60_000), 2000);
 });
