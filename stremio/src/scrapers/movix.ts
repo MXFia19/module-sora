@@ -61,6 +61,8 @@ const ECARTES: Array<{ motif: RegExp; raison: string }> = [
   { motif: /\b(?:younetu|netu|hqq)\.\w+/i, raison: 'hébergeur fermé' },
   { motif: /\buptostream\.link/i, raison: 'domaine à vendre (hébergeur fermé)' },
   { motif: /\b1\.multiup\.us/i, raison: 'domaine parqué (redirige vers ww19.multiup.us)' },
+  { motif: /\b(?:upvid\.co|tromcloud\.com|sequoia\.lol)\b/i, raison: 'domaine abandonné, repris par une régie publicitaire' },
+  { motif: /\buptobox\.link/i, raison: 'le domaine n\'existe plus' },
   // Lecteurs de la sonde TMDB (« Omega » sur le site) : chaque page est une
   // vérification de sécurité Cloudflare avant tout lecteur.
   { motif: /\bemmmmbed\.\w+/i, raison: 'Turnstile (captcha Cloudflare) devant chaque lecteur' },

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isFirestreamPage, firestreamBlob } from './firestream';
+import { isFirestreamPage, firestreamBlob, firestreamLinks } from './firestream';
 
 /** Fragment réel de firestream.to/e/gKSBI77S. La page ne porte aucune URL de
  *  média — seulement le jeton à rendre à l'API, et le chemin de celle-ci
@@ -35,4 +35,15 @@ test('le jeton est extrait sans les espaces autour', () => {
     firestreamBlob(page),
     'DauVKi3MvvXc2/QxLejGTZUotb+QBncHXa578eAUS+rDR1e66jNxMto1lfuWbZ0Q598510Or8lK16QahWTFv1w==');
   assert.equal(firestreamBlob('<html>rien</html>'), null);
+});
+
+test('un lien relatif est résolu contre l’hôte du lecteur', () => {
+  // Réponse réelle de décembre 2026 : l'ancien filtre, qui exigeait « http »,
+  // jetait le seul lien rendu.
+  const data = { playbackFormat: 'hls', signedVideoUrl: '/playback/tok/hd/video.m3u8', signedVideoSdUrl: null };
+  assert.deepEqual(firestreamLinks(data, 'https://fire.invalid').map(s => [s.server, s.url]),
+    [['FireStream', 'https://fire.invalid/playback/tok/hd/video.m3u8']]);
+  assert.equal(firestreamLinks({ signedVideoUrl: 'https://cdn.invalid/a.m3u8' }, 'https://fire.invalid')[0]!.url,
+    'https://cdn.invalid/a.m3u8');
+  assert.deepEqual(firestreamLinks({}, 'https://fire.invalid'), []);
 });

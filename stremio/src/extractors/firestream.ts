@@ -1,4 +1,4 @@
-import { request, origin } from '../http';
+import { request, origin, absolute } from '../http';
 import { logger } from '../log';
 import type { ExtractedStream } from './index';
 
@@ -27,6 +27,20 @@ export function firestreamBlob(html: string): string | null {
   return html.match(/id=["']token-blob["'][^>]*>([\s\S]*?)<\/script>/)?.[1]?.trim() || null;
 }
 
+/** HD et SD sont deux entrées distinctes : on ne choisit pas à la place du
+ *  lecteur, il saura laquelle prendre.
+ *
+ *  Depuis décembre 2026 l'API rend des chemins relatifs (`/playback/…`), à
+ *  résoudre contre l'hôte d'arrivée : les exiger absolus jetait tout. */
+export function firestreamLinks(data: any, host: string): ExtractedStream[] {
+  return [
+    { url: data?.signedVideoUrl ?? data?.signedVideoMp4Url, label: '' },
+    { url: data?.signedVideoSdUrl ?? data?.signedVideoSdMp4Url, label: ' SD' },
+  ]
+    .filter((v): v is { url: string; label: string } => typeof v.url === 'string' && v.url.length > 0)
+    .map(({ url, label }): ExtractedStream => ({ url: absolute(url, host), server: `FireStream${label}`, headers: {} }));
+}
+
 export async function extractFirestream(pageUrl: string, html: string): Promise<ExtractedStream[] | null> {
   const slug = pageUrl.match(/\/e\/([A-Za-z0-9_-]+)/)?.[1];
   const host = origin(pageUrl);
@@ -46,19 +60,7 @@ export async function extractFirestream(pageUrl: string, html: string): Promise<
     return null;
   }
 
-  // HD et SD sont deux entrées distinctes : on ne choisit pas à la place du
-  // lecteur, il saura laquelle prendre.
-  const out = [
-    { url: data?.signedVideoUrl, label: '' },
-    { url: data?.signedVideoSdUrl, label: ' SD' },
-  ]
-    .filter((v): v is { url: string; label: string } =>
-      typeof v.url === 'string' && v.url.startsWith('http'))
-    .map(({ url, label }): ExtractedStream => ({
-      url,
-      server: `FireStream${label}`,
-      headers: {},
-    }));
+  const out = firestreamLinks(data, host);
 
   if (out.length === 0) log.debug(`aucune URL signée pour ${slug}`);
   return out.length > 0 ? out : null;

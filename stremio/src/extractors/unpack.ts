@@ -53,7 +53,7 @@ export function findMediaUrl(text: string): string | null {
   return m?.[1]?.trim() ?? null;
 }
 
-/** Lien HLS déclaré par la page, dans l'ordre de préférence du lecteur.
+/** Liens HLS déclarés par la page, du plus fiable au moins fiable.
  *
  *  Toute une famille de lecteurs (vibuxer, dingtezuni, hanerix, morencius…)
  *  publie ses variantes ainsi :
@@ -63,23 +63,42 @@ export function findMediaUrl(text: string): string | null {
  *
  *  et les consomme dans cet ordre : `links.hls4 || links.hls3 || links.hls2`.
  *  Une recherche de la première URL de média retient hls2 — le dernier
- *  recours — parce que hls4 est relatif et que hls3 se sert en `.txt`. On suit
- *  donc la préférence déclarée plutôt que l'ordre d'apparition. */
-export function declaredHlsLink(text: string, base: string): string | null {
+ *  recours — parce que hls4 est relatif et que hls3 se sert en `.txt`.
+ *
+ *  On ne suit pas leur préférence pour autant. hls4 range ses morceaux sur le
+ *  CDN de TikTok, déguisés en PNG, et sur un relevé de 22 fichiers environ un
+ *  morceau sur quatre avait disparu : elle répond toujours, mais la lecture
+ *  saute. hls2 et hls3 sont complètes, quand leur serveur est debout. D'où cet
+ *  ordre, et d'où l'essai de chacune par `firstAlive` avant de la proposer. */
+export function declaredHlsLinks(text: string, base: string): string[] {
   const bloc = text.match(/\blinks\s*=\s*(\{[\s\S]{0,2000}?\})\s*[;,\n]/);
-  if (!bloc?.[1]) return null;
+  if (!bloc?.[1]) return [];
 
   let obj: Record<string, unknown>;
-  try { obj = JSON.parse(bloc[1]); } catch { return null; }
+  try { obj = JSON.parse(bloc[1]); } catch { return []; }
 
+  const rang = (k: string) => { const i = ['hls2', 'hls3', 'hls4'].indexOf(k); return i < 0 ? 9 : i; };
   const variantes = Object.keys(obj)
     .filter(k => /^hls\d+$/.test(k))
-    .sort((a, b) => Number(b.slice(3)) - Number(a.slice(3)));
+    .sort((a, b) => rang(a) - rang(b));
 
+  const out: string[] = [];
   for (const k of variantes) {
     const v = obj[k];
     if (typeof v !== 'string' || v.length === 0) continue;
-    try { return new URL(v, base).toString(); } catch { /* variante illisible */ }
+    try { out.push(new URL(v, base).toString()); } catch { /* variante illisible */ }
   }
+  return out;
+}
+
+/** Première variante dont le manifeste est vraiment servi, dans l'ordre donné.
+ *  Toutes sont interrogées ensemble : un serveur muet ne coûte son délai qu'une
+ *  fois, et pas du tout si une variante mieux classée répond. */
+export async function firstAlive(
+  urls: string[],
+  fetchText: (url: string) => Promise<string>,
+): Promise<string | null> {
+  const essais = urls.map(u => fetchText(u).then(t => t.trimStart().startsWith('#EXTM3U'), () => false));
+  for (let i = 0; i < urls.length; i++) if (await essais[i]) return urls[i]!;
   return null;
 }

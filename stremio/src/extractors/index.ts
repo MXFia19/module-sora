@@ -3,11 +3,13 @@ import { cached } from '../cache';
 import { logger } from '../log';
 import { recordFailure, hostOf } from '../failures';
 import type { FailureContext } from '../failures';
-import { unpackAll, findMediaUrl, declaredHlsLink } from './unpack';
+import { unpackAll, findMediaUrl, declaredHlsLinks, firstAlive } from './unpack';
 import { extractEmbed4me, resolveEmbedseek } from './embed4me';
 import { extractUqload } from './uqload';
 import { extractEmbedOrigin } from './embedorigin';
 import { extractVidHigh } from './vidhigh';
+import { extractMoviez } from './moviez';
+import { enPanne, noterSilence, noterReponse } from './panne';
 import { extractFsvid, decodeFsvid } from './fsvid';
 import { extractByse, isBysePage, byseFailure } from './byse';
 import { extractHgCloud, isHgCloudPage } from './hgcloud';
@@ -164,6 +166,16 @@ const HOSTS: Host[] = [
     },
   },
   {
+    // Moviez : lecteur maison de French-Stream, page lente mais flux fiables.
+    name: 'Moviez',
+    match: /\/\/api\.moviez\.[a-z]+\//i,
+    async extract(embedUrl, referer) {
+      const r = await extractMoviez(embedUrl, referer);
+      if (typeof r === 'string') throw new NoStream(r);
+      return r;
+    },
+  },
+  {
     // VidHigh : minochinos -> callistanise -> vidhigh-play, lien signé livré chiffré.
     name: 'VidHigh',
     match: /(?:minochinos|callistanise|vidhigh-play)\.[a-z]+\//i,
@@ -281,6 +293,8 @@ async function extractGeneric(
       log.debug(`hgcloud reconnu sur ${page}`);
       return hg;
     }
+    why.reason = 'page de saut StreamHG : aucun miroir ne sert la vidéo (fichier retiré ou serveur en panne)';
+    return null;
   }
 
   // Coquille de 1,6 Ko qui ne charge son lecteur qu'en JS. Deux familles ont
@@ -364,7 +378,13 @@ async function extractGeneric(
     return xshot;
   }
 
-  const declare = declaredHlsLink(html, page) ?? declaredHlsLink(depacke, page);
+  const declares = voe ? [] : declaredHlsLinks(`${html}\n${depacke}`, page);
+  const declare = await firstAlive(declares, u =>
+    getText(u, { headers: { Referer: `${origin(page)}/` }, timeoutMs: 5000, retries: 0 }));
+  if (declares.length > 0 && !declare) {
+    why.reason = 'la page marche, mais aucun de ses serveurs vidéo ne répond';
+    return null;
+  }
   const devine = findMediaUrl(html) ?? findMediaUrl(depacke);
 
   const url = voe ?? declare ?? (devine && looksLikeMedia(devine) ? devine : null);
@@ -472,12 +492,19 @@ async function extractOnce(
   ctx?: FailureContext,
 ): Promise<ExtractedStream[]> {
   const host = HOSTS.find(h => h.match.test(embedUrl));
+  const domaine = hostOf(embedUrl);
   const why: Why = {};
   // Seul l'appel de premier niveau consigne l'échec : un cadre suivi
   // (enrobage) est un détail de l'extraction de la page qui le contient.
   const fail = (reason: string) => {
     if (depth === 0) recordFailure({ url: embedUrl, kind: 'echec', extractor: host?.name ?? 'générique', reason, ...ctx });
+    if (reason.includes('hébergeur injoignable')) noterSilence(domaine); else noterReponse(domaine);
   };
+  if (enPanne(domaine)) {
+    log.debug(`${domaine} ne répond plus — on ne l'attend pas`);
+    if (depth === 0) recordFailure({ url: embedUrl, kind: 'ecarte', extractor: host?.name ?? 'générique', reason: 'hébergeur en panne : ne répond plus depuis plusieurs essais, remis à plus tard', ...ctx });
+    return [];
+  }
   try {
     let result = host
       ? await host.extract(embedUrl, referer)
@@ -503,7 +530,7 @@ async function extractOnce(
     if (playable.length === 0) {
       log.debug(`aucune URL jouable depuis ${embedUrl}`);
       fail('URL extraite mais inutilisable (relative, ou marqueur de fichier absent)');
-    }
+    } else noterReponse(domaine);
     return playable;
   } catch (e) {
     if (e instanceof NoStream) {

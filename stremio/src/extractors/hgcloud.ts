@@ -1,6 +1,6 @@
 import { getText, origin } from '../http';
 import { logger } from '../log';
-import { unpackAll, findMediaUrl, declaredHlsLink } from './unpack';
+import { unpackAll, findMediaUrl, declaredHlsLinks, firstAlive } from './unpack';
 import type { ExtractedStream } from './index';
 
 const log = logger('HgCloud');
@@ -35,8 +35,13 @@ export async function extractHgCloud(embedUrl: string, referer: string): Promise
     if (!page) continue;
 
     const depacke = unpackAll(page);
-    const url = declaredHlsLink(page, cible) ?? declaredHlsLink(depacke, cible)
-      ?? findMediaUrl(page) ?? findMediaUrl(depacke);
+    const declares = declaredHlsLinks(`${page}\n${depacke}`, cible);
+    const url = declares.length > 0
+      ? await firstAlive(declares, u => getText(u, { headers: { Referer: `https://${miroir}/` }, timeoutMs: 5000, retries: 0 }))
+      : findMediaUrl(page) ?? findMediaUrl(depacke);
+    // Les miroirs servent le même fichier : si ses serveurs vidéo se taisent
+    // ici, ils se tairont aussi ailleurs.
+    if (!url && declares.length > 0) return null;
     if (!url) continue;
 
     log.debug(`${id} résolu via ${miroir}`);
