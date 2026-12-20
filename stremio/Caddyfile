@@ -79,3 +79,18 @@ relais.mxfia19.duckdns.org, relais.twitchunblock.tech {
 		flush_interval -1
 	}
 }
+
+# MediaFlow Proxy, propre au serveur de l'auteur comme le relais : conteneur
+# mediaflow-proxy, lancé à part dans ~/mediaflow et branché sur le réseau
+# stremio_default. Sur un autre serveur, supprimez ce bloc.
+mediaflow.mxfia19.duckdns.org {
+	# Des films entiers transitent par ici : pas de tampon ni de compression,
+	# et des délais larges, sinon Caddy coupe une lecture en cours.
+	reverse_proxy mediaflow-proxy:8888 {
+		flush_interval -1
+		transport http {
+			response_header_timeout 60s
+			read_timeout 0
+		}
+	}
+}
